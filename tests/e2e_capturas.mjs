@@ -3,20 +3,25 @@
 import { spawn } from 'node:child_process';
 import { mkdtempSync, mkdirSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
+import { randomBytes } from 'node:crypto';
 import { join, dirname } from 'node:path';
 import { fileURLToPath } from 'node:url';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
-const OUT = join(ROOT, '..', 'Actividad3', 'capturas');
+const REMOTE = !!process.env.TURNAPP_URL;   // contra el sitio desplegado en AWS
+const RUN = REMOTE ? randomBytes(3).toString('hex') : '';
+const BARBER_PW = process.env.TURNAPP_BARBER_PASSWORD || 'Demo1234';
+const OUT = join(ROOT, '..', 'Actividad3', REMOTE ? 'capturas_aws' : 'capturas');
 mkdirSync(OUT, { recursive: true });
-const PORT = 8766, CDP = 9223, BASE = `http://127.0.0.1:${PORT}`;
+const PORT = 8766, CDP = 9223;
+const BASE = REMOTE ? process.env.TURNAPP_URL.replace(/\/+$/, '') : `http://127.0.0.1:${PORT}`;
 const CHROME = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 const results = [];
 const check = (name, ok) => { results.push([name, ok]); console.log(`${ok ? 'OK  ' : 'FALLA'} ${name}`); };
 
 const tmp = mkdtempSync(join(tmpdir(), 'turnapp-e2e-'));
-const server = spawn('python3', [join(ROOT, 'server.py')], { env: { ...process.env, TURNAPP_DB: join(tmp, 'e2e.db'), TURNAPP_PORT: String(PORT) }, stdio: 'ignore' });
+const server = REMOTE ? { kill() {} } : spawn('python3', [join(ROOT, 'server.py')], { env: { ...process.env, TURNAPP_DB: join(tmp, 'e2e.db'), TURNAPP_PORT: String(PORT) }, stdio: 'ignore' });
 const chrome = spawn(CHROME, ['--headless=new', `--remote-debugging-port=${CDP}`, `--user-data-dir=${join(tmp, 'chrome')}`,
   '--no-first-run', '--no-default-browser-check', '--hide-scrollbars', 'about:blank'], { stdio: 'ignore' });
 const cleanup = () => { server.kill(); chrome.kill(); };
@@ -63,8 +68,8 @@ try {
   const when = useToday ? iso(0) : iso(1);
   const slotsList = useToday ? day : (await api('/slots?barber_id=1&date=' + iso(1))).data.map((s) => s.time);
   for (const [i, n] of ['ana', 'luis'].entries()) {
-    await api('/register', 'POST', { name: n, email: `${n}@demo.co`, password: 'Clave1234' });
-    const tk = (await api('/login', 'POST', { email: `${n}@demo.co`, password: 'Clave1234' })).data.token;
+    await api('/register', 'POST', { name: n, email: `${n}${RUN}@demo.co`, password: 'Clave1234' });
+    const tk = (await api('/login', 'POST', { email: `${n}${RUN}@demo.co`, password: 'Clave1234' })).data.token;
     await api('/turns', 'POST', { barber_id: 1, service_id: 1 + i, date: when, time: slotsList[i] }, tk);
   }
 
@@ -72,7 +77,7 @@ try {
   await clickText('Crear cuenta', '.tabs button');
   await waitSel('#name');
   await shot('02_registro');
-  await setVal('#name', 'Carlos Rodríguez'); await setVal('#email', 'carlos@demo.co'); await setVal('#password', 'Clave1234');
+  await setVal('#name', 'Carlos Rodríguez'); await setVal('#email', `carlos${RUN}@demo.co`); await setVal('#password', 'Clave1234');
   await ev(`document.querySelector('form').requestSubmit()`);
   await until(async () => (await ev('document.body.innerText')).includes('Hola, Carlos'), 'inicio tras registro');
   check('Registro y acceso desde la interfaz', true);
@@ -85,7 +90,7 @@ try {
   await clickText('Corte clásico');
   await setVal('#date', when, 'change');
   await waitSel('.slots button:not([disabled])');
-  const taken = await ev(`[...document.querySelectorAll('.slots button')].filter(b=>b.disabled).map(b=>b.textContent).slice(0,3).join(',')`);
+  const taken = await ev(`[...document.querySelectorAll('.slots button')].filter(b=>b.disabled).map(b=>b.textContent).join(',')`);
   check('Los horarios ya tomados aparecen deshabilitados', useToday ? taken.includes(slotsList[0]) : true);
   await clickText(slotsList[2], '.slots button');
   await waitSel('.summary');
@@ -103,7 +108,7 @@ try {
   await shot('06_inicio_con_turno');
 
   // Conflicto: otra persona toma el mismo horario por API -> la UI debe avisar
-  const tk2 = (await api('/login', 'POST', { email: 'ana@demo.co', password: 'Clave1234' })).data.token;
+  const tk2 = (await api('/login', 'POST', { email: `ana${RUN}@demo.co`, password: 'Clave1234' })).data.token;
   const dup = await api('/turns', 'POST', { barber_id: 1, service_id: 1, date: when, time: slotsList[2] }, tk2);
   check('El servidor rechaza una doble reserva (409)', dup.status === 409);
 
@@ -117,7 +122,7 @@ try {
   // Panel del barbero
   await clickText('Salir', '#nav button');
   await waitSel('form');
-  await setVal('#email', 'barbero1@turnapp.test'); await setVal('#password', 'Demo1234');
+  await setVal('#email', 'barbero1@turnapp.test'); await setVal('#password', BARBER_PW);
   await ev(`document.querySelector('form').requestSubmit()`);
   await until(async () => (await ev('document.body.innerText')).includes('Agenda del barbero'), 'panel barbero');
   await setVal('#bdate', when, 'change');

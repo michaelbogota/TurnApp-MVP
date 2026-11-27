@@ -3,6 +3,8 @@
 Sistema web para reservar y gestionar turnos en barberías. Corresponde a la Actividad 3 de
 Análisis y Diseño de Sistemas (Michael Alfonso, Lauren Caballero).
 
+**Sitio desplegado:** https://c2ekeq5tvj3aajm5k72ntgwesy0mvwnn.lambda-url.us-east-1.on.aws/
+
 ## Funcionalidad principal operativa
 **Reserva de turnos con cola en tiempo real**: el cliente elige barbería, barbero, servicio, fecha y
 hora; el sistema evita la doble reserva, muestra su posición en la cola y la espera estimada, y el
@@ -13,38 +15,62 @@ barbero gestiona su agenda del día.
 | Cliente | Registrarse, iniciar sesión, ver barberías con su cola del día, reservar, ver y cancelar sus turnos |
 | Barbero | Iniciar sesión, ver su agenda por fecha, marcar turnos como atendidos o cancelarlos |
 
-## Ejecutar (sin instalar dependencias)
-Requiere Python 3.9 o superior.
+## Dos formas de ejecutarlo (misma interfaz y misma API)
 
+| | Local | AWS (sitio público) |
+|--|-------|---------------------|
+| Servidor | `server.py` (Python, biblioteca estándar) | `aws/lambda_function.py` (AWS Lambda con URL de función, HTTPS) |
+| Datos | SQLite (`turnapp.db`) | DynamoDB, una tabla (`turnapp-data`) |
+| Doble reserva | Índice único parcial | Escritura condicional dentro de una transacción |
+| Zona horaria | La del equipo | Colombia (UTC-5) fija en el código |
+
+### Local (sin instalar dependencias, Python 3.9+)
 ```bash
 python3 server.py        # abre http://127.0.0.1:8000
 ```
+Cuentas de **demostración** de barbero en local (solo desarrollo): `barbero1@turnapp.test`,
+`barbero2@turnapp.test`, `barbero3@turnapp.test`, contraseña `Demo1234`. Los clientes se registran
+desde la interfaz.
 
-La base SQLite (`turnapp.db`) se crea sola con 3 barberías, 6 barberos y 12 servicios de ejemplo.
+### AWS
+```bash
+AWS_PROFILE=<perfil> ./aws/deploy.sh      # crea o actualiza todo (idempotente) y escribe la URL en aws/.deploy-url
+AWS_PROFILE=<perfil> ./aws/teardown.sh --yes   # elimina todos los recursos turnapp
+python3 aws/limpiar_datos_de_prueba.py [--todo]  # borra datos de pruebas (o toda la tabla con --todo)
+```
+En AWS la contraseña de las cuentas de barbero se genera al desplegar y queda en `aws/.deploy-secrets`
+(no se sube a Git). Recursos creados, todos con prefijo `turnapp`: tabla DynamoDB, rol IAM con permisos
+mínimos, función Lambda con su URL, y grupo de logs con retención de 7 días.
 
-Cuentas de **demostración** para el rol barbero (solo desarrollo; cámbielas antes de cualquier uso real):
-
-| Correo | Contraseña |
-|--------|-----------|
-| barbero1@turnapp.test | Demo1234 |
-| barbero2@turnapp.test | Demo1234 |
-| barbero3@turnapp.test | Demo1234 |
-
-Los clientes se registran desde la propia interfaz.
+**Control de costos.** La tabla usa capacidad aprovisionada (15 RCU y 15 WCU), dentro del cupo gratuito
+de DynamoDB de 25 y 25 por región; si se excede, DynamoDB limita las solicitudes en lugar de cobrarlas.
+Lambda usa 512 MB y 10 s máximo. Revise su facturación: los límites gratuitos dependen del plan de la
+cuenta. Para dejar de pagar cualquier recurso, ejecute `teardown.sh --yes`.
 
 ## Estructura
 ```
-server.py          Servidor HTTP + API JSON + SQLite (biblioteca estándar)
-static/            Frontend: index.html, styles.css (guía de estilos), app.js
-tests/test_api.py  14 pruebas de la API (incluye reserva simultánea y permisos)
-tests/e2e_capturas.mjs  Prueba de interfaz con Chrome headless + capturas (Node 22+)
+server.py              Servidor local: HTTP + API JSON + SQLite
+aws/lambda_function.py Misma API en AWS Lambda + DynamoDB (sirve también la carpeta static/)
+aws/deploy.sh          Despliegue; teardown.sh lo deshace; limpiar_datos_de_prueba.py limpia datos
+static/                Frontend: index.html, styles.css (guía de estilos), app.js
+tests/test_api.py      14 pruebas de la API (local o contra una URL desplegada)
+tests/e2e_capturas.mjs Prueba de interfaz con Chrome headless + capturas (Node 22+)
 ```
 
 ## Pruebas
 ```bash
-python3 -m unittest tests.test_api -v   # API
-node tests/e2e_capturas.mjs             # interfaz (requiere Google Chrome)
+python3 -m unittest tests.test_api -v          # API contra servidor local con base temporal
+node tests/e2e_capturas.mjs                    # interfaz, local (requiere Google Chrome)
+
+# Contra el sitio desplegado (usan correos y fechas únicos por corrida):
+export TURNAPP_URL=https://<id>.lambda-url.us-east-1.on.aws
+export TURNAPP_BARBER_PASSWORD=<contraseña en aws/.deploy-secrets>
+python3 -m unittest tests.test_api -v
+node tests/e2e_capturas.mjs
 ```
+Resultado en ambos entornos: 14 de 14 pruebas de API y 7 de 7 verificaciones de interfaz.
+Diferencia conocida: ante una ruta con `..%2f`, AWS responde 400 en su borde y el servidor local 404;
+en ambos casos se rechaza.
 
 ## API
 `POST /api/register`, `POST /api/login`, `POST /api/logout`, `GET /api/me`, `GET /api/shops`,
@@ -54,10 +80,11 @@ node tests/e2e_capturas.mjs             # interfaz (requiere Google Chrome)
 ## Decisiones de seguridad y límites conocidos
 - Contraseñas con PBKDF2-SHA256 (200 000 iteraciones, sal aleatoria); tokens de sesión aleatorios,
   guardados solo como hash, con vencimiento de 8 horas.
-- Consultas SQL parametrizadas; contenido dinámico insertado con `textContent` (sin `innerHTML`).
-- Bloqueo temporal tras 5 intentos fallidos de ingreso; límites de tamaño de solicitud.
-- La doble reserva se impide en la base de datos (índice único parcial), no solo en el código.
-- Las cuentas de barbero solo existen por datos de ejemplo: el registro público siempre crea clientes.
-- El servidor escucha solo en `127.0.0.1`. No está preparado para internet: faltan HTTPS, recuperación
-  de contraseña, verificación de correo y límite de intentos por IP.
+- Consultas parametrizadas / expresiones de DynamoDB con valores separados; contenido dinámico con
+  `textContent` (sin `innerHTML`); cabeceras CSP, X-Frame-Options y nosniff; HTTPS en AWS.
+- Bloqueo temporal tras 5 intentos fallidos de ingreso por correo; límite de tamaño de solicitud.
+- El registro público siempre crea clientes; las cuentas de barbero existen solo como datos de ejemplo.
+- Faltan, para uso real: recuperación de contraseña, verificación de correo, límite de intentos por IP,
+  copias de seguridad y un módulo de administración.
 - Fuera del alcance del MVP: notificaciones (WhatsApp/push), pagos, bloqueo de horarios y reportes.
+- En AWS, un turno cancelado desaparece de la agenda del barbero (el cliente sí lo ve como cancelado).

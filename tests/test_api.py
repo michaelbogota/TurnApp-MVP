@@ -1,9 +1,15 @@
 """Pruebas de la API de TurnApp. Levanta el servidor con una base temporal.
 
-Ejecutar:  python3 -m unittest tests.test_api -v   (desde TurnApp-MVP/)
+Ejecutar (servidor local, base temporal):
+    python3 -m unittest tests.test_api -v
+Ejecutar contra el sitio desplegado en AWS (usa correos y fechas unicos por corrida):
+    TURNAPP_URL=https://xxxx.lambda-url.us-east-1.on.aws TURNAPP_BARBER_PASSWORD=... \
+        python3 -m unittest tests.test_api -v
 """
 import json
 import os
+import random
+import secrets
 import subprocess
 import sys
 import tempfile
@@ -16,7 +22,10 @@ from datetime import date, timedelta
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 PORT = 8765
-URL = f"http://127.0.0.1:{PORT}"
+REMOTE = bool(os.environ.get("TURNAPP_URL"))
+URL = os.environ["TURNAPP_URL"].rstrip("/") if REMOTE else f"http://127.0.0.1:{PORT}"
+RUN = secrets.token_hex(3) if REMOTE else ""  # evita choques en una base persistente
+BARBER_PW = os.environ.get("TURNAPP_BARBER_PASSWORD", "Demo1234")
 
 
 def call(method, path, body=None, token=None):
@@ -33,7 +42,7 @@ def call(method, path, body=None, token=None):
 
 
 def new_client(tag):
-    email = f"{tag}@test.co"
+    email = f"{tag}{RUN}@test.co"
     call("POST", "/api/register", {"name": f"Cliente {tag}", "email": email, "password": "Clave1234"})
     return call("POST", "/api/login", {"email": email, "password": "Clave1234"})[1]["token"]
 
@@ -41,40 +50,44 @@ def new_client(tag):
 class TurnAppApi(unittest.TestCase):
     @classmethod
     def setUpClass(cls):
-        cls.tmp = tempfile.TemporaryDirectory()
-        env = dict(os.environ, TURNAPP_DB=os.path.join(cls.tmp.name, "t.db"), TURNAPP_PORT=str(PORT))
-        cls.proc = subprocess.Popen([sys.executable, os.path.join(ROOT, "server.py")], env=env,
-                                    stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        cls.proc = cls.tmp = None
+        if not REMOTE:
+            cls.tmp = tempfile.TemporaryDirectory()
+            env = dict(os.environ, TURNAPP_DB=os.path.join(cls.tmp.name, "t.db"), TURNAPP_PORT=str(PORT))
+            cls.proc = subprocess.Popen([sys.executable, os.path.join(ROOT, "server.py")], env=env,
+                                        stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
         for _ in range(50):
             try:
                 urllib.request.urlopen(URL + "/api/shops")
                 break
             except Exception:
-                time.sleep(0.1)
-        cls.day = (date.today() + timedelta(days=2)).isoformat()
+                time.sleep(0.2)
+        offset = random.randint(3, 28) if REMOTE else 2
+        cls.day = (date.today() + timedelta(days=offset)).isoformat()
 
     @classmethod
     def tearDownClass(cls):
-        cls.proc.terminate()
-        cls.proc.wait()
-        cls.tmp.cleanup()
+        if cls.proc:
+            cls.proc.terminate()
+            cls.proc.wait()
+            cls.tmp.cleanup()
 
     def test_01_registro_y_login(self):
-        s, _ = call("POST", "/api/register", {"name": "Ana", "email": "ana@test.co", "password": "Clave1234"})
+        s, _ = call("POST", "/api/register", {"name": "Ana", "email": f"ana{RUN}@test.co", "password": "Clave1234"})
         self.assertEqual(s, 201)
-        s, _ = call("POST", "/api/register", {"name": "Ana", "email": "ana@test.co", "password": "Clave1234"})
+        s, _ = call("POST", "/api/register", {"name": "Ana", "email": f"ana{RUN}@test.co", "password": "Clave1234"})
         self.assertEqual(s, 409)  # correo duplicado
         s, _ = call("POST", "/api/register", {"name": "Bo", "email": "bo@test.co", "password": "corta"})
         self.assertEqual(s, 400)  # contraseña débil
-        s, r = call("POST", "/api/login", {"email": "ana@test.co", "password": "Clave1234"})
+        s, r = call("POST", "/api/login", {"email": f"ana{RUN}@test.co", "password": "Clave1234"})
         self.assertEqual(s, 200)
         self.assertEqual(r["user"]["role"], "cliente")
 
     def test_02_login_incorrecto_y_bloqueo(self):
         for _ in range(5):
-            s, _ = call("POST", "/api/login", {"email": "ana@test.co", "password": "mala"})
+            s, _ = call("POST", "/api/login", {"email": f"ana{RUN}@test.co", "password": "mala"})
             self.assertEqual(s, 401)
-        s, _ = call("POST", "/api/login", {"email": "ana@test.co", "password": "Clave1234"})
+        s, _ = call("POST", "/api/login", {"email": f"ana{RUN}@test.co", "password": "Clave1234"})
         self.assertEqual(s, 429)  # bloqueada temporalmente
 
     def test_03_sin_sesion(self):
@@ -140,7 +153,7 @@ class TurnAppApi(unittest.TestCase):
         tk = new_client("paraatender")
         _, r = call("POST", "/api/turns", {"barber_id": 1, "service_id": 1, "date": self.day, "time": "17:00"}, tk)
         self.assertEqual(call("GET", "/api/barber/agenda", token=tk)[0], 403)  # un cliente no ve agenda
-        bt = call("POST", "/api/login", {"email": "barbero1@turnapp.test", "password": "Demo1234"})[1]["token"]
+        bt = call("POST", "/api/login", {"email": "barbero1@turnapp.test", "password": BARBER_PW})[1]["token"]
         s, agenda = call("GET", f"/api/barber/agenda?date={self.day}", token=bt)
         self.assertEqual(s, 200)
         self.assertTrue(any(t["id"] == r["id"] for t in agenda))
@@ -150,7 +163,7 @@ class TurnAppApi(unittest.TestCase):
     def test_13_barbero_ajeno_no_modifica(self):
         tk = new_client("otrabarberia")
         _, r = call("POST", "/api/turns", {"barber_id": 5, "service_id": 9, "date": self.day, "time": "12:00"}, tk)
-        bt = call("POST", "/api/login", {"email": "barbero1@turnapp.test", "password": "Demo1234"})[1]["token"]
+        bt = call("POST", "/api/login", {"email": "barbero1@turnapp.test", "password": BARBER_PW})[1]["token"]
         self.assertEqual(call("POST", f"/api/turns/{r['id']}/status", {"status": "atendido"}, bt)[0], 404)
 
     def test_14_no_path_traversal_ni_json_roto(self):
@@ -159,7 +172,8 @@ class TurnAppApi(unittest.TestCase):
             urllib.request.urlopen(req)
             self.fail("debió rechazar la ruta")
         except urllib.error.HTTPError as e:
-            self.assertEqual(e.code, 404)
+            # 404 en el servidor local; 400 si el borde de AWS rechaza la ruta antes de llegar a Lambda
+            self.assertIn(e.code, (400, 404))
         req = urllib.request.Request(URL + "/api/login", data=b"{no es json", method="POST")
         try:
             urllib.request.urlopen(req)
