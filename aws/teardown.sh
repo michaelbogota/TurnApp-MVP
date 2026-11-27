@@ -18,5 +18,13 @@ aws iam delete-role-policy --role-name "$ROLE" --policy-name turnapp-dynamodb 2>
 aws iam detach-role-policy --role-name "$ROLE" --policy-arn arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole 2>/dev/null
 aws iam delete-role --role-name "$ROLE" 2>/dev/null && echo "Rol eliminado"
 aws dynamodb delete-table --table-name "$TABLE" >/dev/null 2>&1 && echo "Tabla eliminada"
+aws cloudwatch delete-alarms --alarm-names turnapp-rafaga turnapp-sostenido turnapp-saturacion 2>/dev/null && echo "Alarmas eliminadas"
+TOPIC_ARN="$(aws sns list-topics --query "Topics[?contains(TopicArn, ':turnapp-alertas')].TopicArn" --output text 2>/dev/null)"
+[ -n "$TOPIC_ARN" ] && aws sns delete-topic --topic-arn "$TOPIC_ARN" && echo "Tema de avisos eliminado"
+aws lambda delete-function --function-name turnapp-guard 2>/dev/null && echo "Función guardia eliminada"
+aws logs delete-log-group --log-group-name "/aws/lambda/turnapp-guard" 2>/dev/null
+aws iam delete-role-policy --role-name turnapp-guard-role --policy-name turnapp-guard 2>/dev/null
+aws iam detach-role-policy --role-name turnapp-guard-role --policy-arn arn:aws:iam::aws:policy/service-role/AWSLambdaBasicExecutionRole 2>/dev/null
+aws iam delete-role --role-name turnapp-guard-role 2>/dev/null && echo "Rol de la guardia eliminado"
 rm -f "$(dirname "$0")/.deploy-url"
 echo "Listo. El archivo aws/.deploy-secrets se conserva por si vuelve a desplegar; bórrelo si ya no lo necesita."

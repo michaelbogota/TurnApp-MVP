@@ -180,6 +180,14 @@ class TurnAppApi(unittest.TestCase):
         except urllib.error.HTTPError as e:
             self.assertEqual(e.code, 400)
 
+    @unittest.skipUnless(REMOTE, "el límite por IP solo existe en la versión desplegada en AWS")
+    def test_99_limite_de_solicitudes_por_ip(self):
+        """Una inundación de intentos de ingreso desde una IP recibe 429 sin ejecutar el hash de contraseñas.
+        Va al final: deja esa IP limitada hasta por un minuto."""
+        codes = [call("POST", "/api/login", {"email": f"inunda{i}{RUN}@test.co", "password": "x"})[0] for i in range(75)]
+        self.assertIn(429, codes)
+        self.assertEqual(codes[0], 401)  # al comienzo todavía se atiende normalmente
+
 
 if __name__ == "__main__":
     unittest.main()

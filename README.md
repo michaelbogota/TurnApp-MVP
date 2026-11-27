@@ -34,7 +34,8 @@ desde la interfaz.
 
 ### AWS
 ```bash
-AWS_PROFILE=<perfil> ./aws/deploy.sh      # crea o actualiza todo (idempotente) y escribe la URL en aws/.deploy-url
+ALERT_EMAIL=<correo> AWS_PROFILE=<perfil> ./aws/deploy.sh   # crea o actualiza todo (idempotente), instala la protección y escribe la URL en aws/.deploy-url
+AWS_PROFILE=<perfil> ./aws/reactivar.sh     # vuelve a encender el sitio si el interruptor de emergencia lo apagó
 AWS_PROFILE=<perfil> ./aws/teardown.sh --yes   # elimina todos los recursos turnapp
 python3 aws/limpiar_datos_de_prueba.py [--todo]  # borra datos de pruebas (o toda la tabla con --todo)
 ```
@@ -47,11 +48,18 @@ de DynamoDB de 25 y 25 por región; si se excede, DynamoDB limita las solicitude
 Lambda usa 512 MB y 10 s máximo. Revise su facturación: los límites gratuitos dependen del plan de la
 cuenta. Para dejar de pagar cualquier recurso, ejecute `teardown.sh --yes`.
 
+**Protección contra uso masivo (ataques de denegación de servicio o de billetera).**
+1. Límite por IP en el código: 60 intentos de ingreso, 30 registros y 600 solicitudes de API por minuto; al excederlo responde 429 sin calcular el hash de contraseñas.
+2. Tiempo máximo de 6 s por invocación, reintentos acotados y capacidad aprovisionada de DynamoDB (limita en lugar de cobrar).
+3. Interruptor de emergencia: 3 alarmas de CloudWatch (ráfaga de 600 invocaciones por minuto, tráfico sostenido de 200 por minuto durante 10 minutos y saturación de 30 rechazos por minuto) publican en un tema SNS que activa la función `turnapp-guard`, la cual pone la concurrencia de `turnapp` en 0 (solo de ella). El sitio responde 429 hasta ejecutar `./aws/reactivar.sh`. Si se define `ALERT_EMAIL` al desplegar, además se envía un aviso (hay que confirmar la suscripción desde el correo).
+
+Límites conocidos: la alarma tarda entre 1 y 3 minutos en reaccionar; un ataque desde muchas IP lo frena el interruptor, no el límite por IP; el interruptor también deja sin servicio a usuarios legítimos; y la cuota de concurrencia de la cuenta (10) se comparte con las demás funciones de la misma cuenta. Solicitar un aumento de cuota permitiría reservar un tope solo para `turnapp`. Peor caso sin intervención, con 10 ejecuciones saturadas: unos US$7 por día (estimación con precios públicos).
+
 ## Estructura
 ```
 server.py              Servidor local: HTTP + API JSON + SQLite
 aws/lambda_function.py Misma API en AWS Lambda + DynamoDB (sirve también la carpeta static/)
-aws/deploy.sh          Despliegue; teardown.sh lo deshace; limpiar_datos_de_prueba.py limpia datos
+aws/deploy.sh          Despliegue; teardown.sh lo deshace; proteccion.sh, guard_function.py y reactivar.sh (interruptor); limpiar_datos_de_prueba.py limpia datos
 static/                Frontend: index.html, styles.css (guía de estilos), app.js
 tests/test_api.py      14 pruebas de la API (local o contra una URL desplegada)
 tests/e2e_capturas.mjs Prueba de interfaz con Chrome headless + capturas (Node 22+)
@@ -68,7 +76,7 @@ export TURNAPP_BARBER_PASSWORD=<contraseña en aws/.deploy-secrets>
 python3 -m unittest tests.test_api -v
 node tests/e2e_capturas.mjs
 ```
-Resultado en ambos entornos: 14 de 14 pruebas de API y 7 de 7 verificaciones de interfaz.
+Resultado: 14 de 14 pruebas de API y 7 de 7 de interfaz en local; en AWS, 15 de 15 (se suma la prueba del límite por IP, que deja esa IP limitada hasta por un minuto) y 7 de 7.
 Diferencia conocida: ante una ruta con `..%2f`, AWS responde 400 en su borde y el servidor local 404;
 en ambos casos se rechaza.
 

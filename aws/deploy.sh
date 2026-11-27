@@ -75,12 +75,12 @@ if aws lambda get-function --function-name "$NAME" >/dev/null 2>&1; then
   echo "Actualizando función $NAME..."
   aws lambda update-function-code --function-name "$NAME" --zip-file "fileb://$TMP/function.zip" >/dev/null
   aws lambda wait function-updated-v2 --function-name "$NAME"
-  aws lambda update-function-configuration --function-name "$NAME" --environment "$ENVVARS" >/dev/null
+  aws lambda update-function-configuration --function-name "$NAME" --environment "$ENVVARS" --timeout 6 >/dev/null
   aws lambda wait function-updated-v2 --function-name "$NAME"
 else
   echo "Creando función $NAME..."
   aws lambda create-function --function-name "$NAME" --runtime python3.12 --handler lambda_function.handler \
-    --role "$ROLE_ARN" --zip-file "fileb://$TMP/function.zip" --timeout 10 --memory-size 512 \
+    --role "$ROLE_ARN" --zip-file "fileb://$TMP/function.zip" --timeout 6 --memory-size 512 \
     --environment "$ENVVARS" --tags project=turnapp >/dev/null
   aws lambda wait function-active-v2 --function-name "$NAME"
 fi
@@ -95,6 +95,9 @@ if [ -z "$URL" ] || [ "$URL" = "None" ]; then
     --action lambda:InvokeFunction --principal '*' --invoked-via-function-url >/dev/null || true
 fi
 echo "$URL" > "$HERE/.deploy-url"
+
+# 8) Protección contra uso masivo (alarmas + interruptor de emergencia). ALERT_EMAIL es opcional.
+"$HERE/proteccion.sh"
 echo
 echo "Listo: $URL"
 echo "Cuentas de barbero: barbero1@turnapp.test (también barbero2 y barbero3) · contraseña en aws/.deploy-secrets"

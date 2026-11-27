@@ -49,8 +49,10 @@ for _shop in SHOPS:
         SERVICES[(_shop - 1) * 4 + _i + 1] = (_shop, _n, _p, _m)
 BARBER_ACCOUNTS = {"barbero1@turnapp.test": 1, "barbero2@turnapp.test": 3, "barbero3@turnapp.test": 5}
 
-_dynamo = boto3.resource("dynamodb", config=Config(retries={"max_attempts": 8, "mode": "standard"}))
+_dynamo = boto3.resource("dynamodb", config=Config(retries={"max_attempts": 4, "mode": "standard"}))
 table = _dynamo.Table(TABLE_NAME)
+# Cliente sin reintentos para el contador de solicitudes: si DynamoDB limita, se rechaza al instante (barato)
+rate_table = boto3.resource("dynamodb", config=Config(retries={"max_attempts": 1})).Table(TABLE_NAME)
 client = _dynamo.meta.client
 _barber_hash = None
 
@@ -119,6 +121,25 @@ def ttl_for(date_iso):
 
 def code_of(e):
     return e.response.get("Error", {}).get("Code", "")
+
+
+# Límite de solicitudes por IP y por minuto (frena inundaciones desde una sola dirección y el costo del PBKDF2)
+RATE_LIMITS = {"login": 60, "register": 30, "api": 600}
+RATE_WINDOW = 60
+
+
+def rate_limit(ip, scope):
+    slot = int(time.time() // RATE_WINDOW)
+    try:
+        res = rate_table.update_item(
+            Key={"pk": f"RATE#{scope}#{ip}", "sk": str(slot)}, UpdateExpression="ADD n :one SET #t = :ttl",
+            ExpressionAttributeNames={"#t": "ttl"}, ExpressionAttributeValues={":one": 1, ":ttl": (slot + 2) * RATE_WINDOW},
+            ReturnValues="UPDATED_NEW")
+    except ClientError as e:
+        if code_of(e) in ("ProvisionedThroughputExceededException", "ThrottlingException", "RequestLimitExceeded"):
+            raise ApiError(429, "Demasiadas solicitudes. Espere un minuto e intente de nuevo")
+        raise
+    require(int(res["Attributes"]["n"]) <= RATE_LIMITS[scope], 429, "Demasiadas solicitudes. Espere un minuto e intente de nuevo")
 
 
 # ---------------------------------------------------------------- sesion
@@ -406,6 +427,7 @@ def handler(event, context):
     else:
         return respond(404, {"error": "Ruta no encontrada"})
     try:
+        rate_limit(http.get("sourceIp", "desconocida"), "login" if path == "/api/login" else "register" if path == "/api/register" else "api")
         body = {}
         if method == "POST" and event.get("body"):
             raw = base64.b64decode(event["body"]) if event.get("isBase64Encoded") else event["body"].encode()
